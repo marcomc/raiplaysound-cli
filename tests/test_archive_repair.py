@@ -69,3 +69,28 @@ def test_conflicting_feed_and_cache_ids_are_not_recovered(tmp_path: Path) -> Non
     ET.ElementTree(rss).write(tmp_path / "feed.xml")
     repair_archive(archive, apply=True)
     assert archive.read_bytes() == b"raiplaysound ep-old\n"
+
+
+def test_recurring_title_with_different_date_is_not_recovered(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+
+    archive = tmp_path / ".download-archive.txt"
+    archive.write_bytes(b"raiplaysound ep-old\n\xff")
+    (tmp_path / ".metadata-cache.tsv").write_text("abcdef12\t20261224\t1\tChristmas\n")
+    name = "Show - 2024-12-24 - Christmas.mp3"
+    (tmp_path / name).write_bytes(b"audio")
+    rss = ET.Element("rss")
+    item = ET.SubElement(ET.SubElement(rss, "channel"), "item")
+    ET.SubElement(item, "guid").text = "abcdef12"
+    ET.SubElement(item, "enclosure", url=name)
+    ET.ElementTree(rss).write(tmp_path / "feed.xml")
+    repair_archive(archive, apply=True)
+    assert archive.read_bytes() == b"raiplaysound ep-old\n"
+
+
+def test_matching_date_recovers_cached_id(tmp_path: Path) -> None:
+    archive = tmp_path / ".download-archive.txt"
+    (tmp_path / ".metadata-cache.tsv").write_text("ep-new\t20261224\t1\tChristmas\n")
+    (tmp_path / "Show - 2026-12-24 - Christmas.mp3").write_bytes(b"audio")
+    repair_archive(archive, apply=True)
+    assert archive.read_bytes() == b"raiplaysound ep-new\n"

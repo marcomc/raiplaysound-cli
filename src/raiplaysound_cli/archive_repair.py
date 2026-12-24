@@ -40,7 +40,20 @@ def _repair_archive(path: Path, *, apply: bool) -> str:
     # Recover only exact, unique title matches from the local metadata cache.
     # A date alone cannot identify an episode.
     from .episodes import load_metadata_cache
-    from .outputs import AUDIO_SUFFIXES, _existing_feed_items, _filename_title, _title_key
+    from .outputs import (
+        AUDIO_SUFFIXES,
+        DATE_IN_NAME_RE,
+        _existing_feed_items,
+        _filename_title,
+        _metadata_date,
+        _title_key,
+    )
+
+    def dates_agree(audio: Path, episode_id: str) -> bool:
+        filename_date = DATE_IN_NAME_RE.search(audio.name)
+        entry = metadata.get(episode_id)
+        cached_date = _metadata_date(entry.upload_date) if entry else None
+        return not filename_date or not cached_date or filename_date[1] == cached_date
 
     metadata = load_metadata_cache(path.parent / ".metadata-cache.tsv")
     by_title: dict[str, list[str]] = {}
@@ -50,7 +63,7 @@ def _repair_archive(path: Path, *, apply: bool) -> str:
     for audio in path.parent.iterdir():
         if audio.is_file() and audio.suffix.lower() in AUDIO_SUFFIXES:
             ids = by_title.get(_title_key(_filename_title(audio)), [])
-            if len(ids) == 1:
+            if len(ids) == 1 and dates_agree(audio, ids[0]):
                 candidates.setdefault(audio, set()).add(ids[0])
     # Historical feeds can retain genuine Rai IDs after the cache expires.
     for name, (guid, _title, _date) in _existing_feed_items(path.parent).items():
@@ -59,6 +72,7 @@ def _repair_archive(path: Path, *, apply: bool) -> str:
             audio_path.is_file()
             and audio_path.suffix.lower() in AUDIO_SUFFIXES
             and re.fullmatch(r"[0-9a-fA-F]{8,}(?:-[0-9a-fA-F]+)*", guid)
+            and dates_agree(audio_path, guid)
         ):
             candidates.setdefault(audio_path, set()).add(guid)
     matches: dict[str, list[Path]] = {}
