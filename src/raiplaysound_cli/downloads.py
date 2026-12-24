@@ -443,14 +443,17 @@ def _ffmpeg_audio_codec_args(audio_format: str) -> list[str]:
 
 def _append_archive_entry(archive_file: Path, episode_id: str) -> None:
     archive_file.parent.mkdir(parents=True, exist_ok=True)
-    existing = set()
-    if archive_file.exists():
-        existing = set(archive_file.read_text(encoding="utf-8").splitlines())
-    line = f"raiplaysound {episode_id}"
-    if line in existing:
-        return
-    with archive_file.open("a", encoding="utf-8") as handle:
-        handle.write(line + "\n")
+    # Replace the complete file rather than append through a mounted filesystem.
+    # Reject corrupt input so an operator can back it up and repair it first.
+    from .archive_repair import archive_lock, replace_bytes
+
+    with archive_lock(archive_file):
+        content = archive_file.read_text(encoding="utf-8") if archive_file.exists() else ""
+        line = f"raiplaysound {episode_id}"
+        if line not in content.splitlines():
+            if content and not content.endswith("\n"):
+                raise ValueError(f"Incomplete archive record: {archive_file}")
+            replace_bytes(archive_file, (content + line + "\n").encode("utf-8"))
 
 
 def resolve_log_file(
@@ -483,12 +486,15 @@ def resolve_log_file(
 
 
 def remove_missing_ids_from_archive(archive_file: Path, missing_ids: set[str]) -> None:
+    from .archive_repair import archive_lock, replace_bytes
+
     if not archive_file.exists():
         return
-    kept = []
-    for line in archive_file.read_text(encoding="utf-8").splitlines():
-        parts = line.split(maxsplit=2)
-        if len(parts) >= 2 and parts[1] in missing_ids:
-            continue
-        kept.append(line)
-    archive_file.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    with archive_lock(archive_file):
+        kept = []
+        for line in archive_file.read_text(encoding="utf-8").splitlines():
+            parts = line.split(maxsplit=2)
+            if len(parts) >= 2 and parts[1] in missing_ids:
+                continue
+            kept.append(line)
+        replace_bytes(archive_file, ("\n".join(kept) + ("\n" if kept else "")).encode("utf-8"))

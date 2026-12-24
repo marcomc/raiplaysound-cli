@@ -5,7 +5,6 @@ import dataclasses
 import http.client
 import os
 import random
-import shutil
 import signal
 import subprocess
 import time
@@ -13,9 +12,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from threading import Thread, current_thread, main_thread
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TextIO
 
 from .errors import CLIError, HTTPRequestError
+from .file_lock import acquire_file_lock
 
 _HTTP_TIMEOUT_SECONDS = 30.0
 _HTTP_RETRIES = 2
@@ -243,34 +243,54 @@ def run_yt_dlp(
         raise CLIError(detail) from exc
 
 
+_RUN_LOCKS: dict[Path, TextIO] = {}
+
+
 def process_is_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
     try:
         os.kill(pid, 0)
-    except OSError:
+    except PermissionError:
+        return True
+    except ProcessLookupError:
         return False
     return True
 
 
 def acquire_lock(lock_dir: Path, slug: str) -> None:
-    pid_file = lock_dir / "pid"
+    """Hold a kernel lock for the run, including recovery of legacy PID files."""
+    key = lock_dir.absolute()
     try:
-        lock_dir.mkdir()
-    except FileExistsError:
-        pid = None
+        handle = acquire_file_lock(lock_dir.with_name(lock_dir.name + ".guard"), timeout=0)
+    except TimeoutError:
+        raise CLIError(
+            f"another download process is already running for program slug '{slug}'."
+        ) from None
+    try:
+        pid_file = lock_dir / "pid"
         if pid_file.exists():
             raw_pid = pid_file.read_text(encoding="utf-8").strip()
-            if raw_pid.isdigit():
-                pid = int(raw_pid)
-        if pid is not None and process_is_running(pid):
-            raise CLIError(
-                "another download process is already running for "
-                f"program slug '{slug}' (PID {pid})."
-            ) from None
-        shutil.rmtree(lock_dir, ignore_errors=True)
-        lock_dir.mkdir()
-    pid_file.write_text(str(os.getpid()), encoding="utf-8")
+            if raw_pid.isdigit() and process_is_running(int(raw_pid)):
+                raise CLIError(
+                    "another download process is already running for "
+                    f"program slug '{slug}' (PID {raw_pid})."
+                )
+        lock_dir.mkdir(exist_ok=True)
+        pid_file.write_text(str(os.getpid()) + "\n", encoding="utf-8")
+        _RUN_LOCKS[key] = handle
+    except BaseException:
+        handle.close()
+        raise
 
 
 def release_lock(lock_dir: Path) -> None:
-    with contextlib.suppress(OSError):
-        shutil.rmtree(lock_dir, ignore_errors=True)
+    handle = _RUN_LOCKS.pop(lock_dir.absolute(), None)
+    if handle is None:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            (lock_dir / "pid").unlink(missing_ok=True)
+            lock_dir.rmdir()
+    finally:
+        handle.close()

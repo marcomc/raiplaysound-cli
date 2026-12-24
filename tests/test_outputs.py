@@ -16,7 +16,7 @@ def test_generate_rss_feed_uses_cache_and_filename_fallback(monkeypatch, tmp_pat
         "ep-1\t20240101\t1\tEpisode & One\n",
         encoding="utf-8",
     )
-    (target_dir / "America7 - 2024-01-01 - file-title.m4a").write_bytes(b"audio-one")
+    (target_dir / "America7 - 2024-01-01 - Episode & One.m4a").write_bytes(b"audio-one")
     (target_dir / "America7 - 2024-01-02 - fallback-title.mp3").write_bytes(b"audio-two")
     monkeypatch.setattr(outputs, "fetch_show_title", lambda _slug: "America & Seven")
     details = ProgramDetails(
@@ -735,8 +735,8 @@ def test_generate_rss_feed_sorts_items_by_real_publish_date(tmp_path: Path, monk
         "ep-older\t20231231\t1\tOlder Episode\n" "ep-newer\t20240101\t1\tNewer Episode\n",
         encoding="utf-8",
     )
-    (target_dir / "Musical Box - 2023-12-31 - older.m4a").write_bytes(b"old")
-    (target_dir / "Musical Box - 2024-01-01 - newer.m4a").write_bytes(b"new")
+    (target_dir / "Musical Box - 2024-01-02 - Older Episode.m4a").write_bytes(b"old")
+    (target_dir / "Musical Box - 2023-12-30 - Newer Episode.m4a").write_bytes(b"new")
     monkeypatch.setattr(outputs, "fetch_show_title", lambda _slug: "Musical Box")
 
     feed_path = outputs.generate_rss_feed(

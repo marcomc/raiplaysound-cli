@@ -1491,20 +1491,21 @@ def build_download_parser() -> argparse.ArgumentParser:
 def build_repair_parser() -> argparse.ArgumentParser:
     parser = make_argument_parser(
         prog="raiplaysound-cli repair",
-        usage="raiplaysound-cli repair filenames [PROGRAM_SLUG_OR_URL] [options]",
+        usage="raiplaysound-cli repair {filenames,archives} [PROGRAM_SLUG_OR_URL] [options]",
         description="Repair local RaiPlaySound files using cached episode metadata.",
         epilog=(
             "Examples:\n"
             "  raiplaysound-cli repair filenames musicalbox\n"
             "  raiplaysound-cli repair filenames musicalbox --apply\n"
-            "  raiplaysound-cli repair filenames --favourites --apply"
+            "  raiplaysound-cli repair filenames --favourites --apply\n"
+            "  raiplaysound-cli repair archives musicalbox --apply"
         ),
         add_help=False,
     )
     parser.add_argument(
         "target",
-        choices=["filenames"],
-        help="Repair target. Currently only `filenames` is supported.",
+        choices=["filenames", "archives"],
+        help="Repair filenames or download archives.",
     )
     parser.add_argument(
         "input",
@@ -1534,7 +1535,7 @@ def build_repair_parser() -> argparse.ArgumentParser:
     execution_group.add_argument(
         "--apply",
         action="store_true",
-        help="Rename files. Without this flag, only print the planned changes.",
+        help="Apply repairs. Without this flag, only print the planned changes.",
     )
     output_group = parser.add_argument_group("Outputs")
     output_group.add_argument(
@@ -1763,6 +1764,20 @@ def predicted_media_exists(
 
 
 def _download_one_program(settings: Settings, args: argparse.Namespace, input_value: str) -> int:
+    slug, _program_url = detect_slug(input_value)
+    target_dir = settings.target_base / slug
+    target_dir.mkdir(parents=True, exist_ok=True)
+    lock_dir = target_dir / ".run-lock"
+    acquire_lock(lock_dir, slug)
+    try:
+        return _download_one_program_locked(settings, args, input_value)
+    finally:
+        release_lock(lock_dir)
+
+
+def _download_one_program_locked(
+    settings: Settings, args: argparse.Namespace, input_value: str
+) -> int:
     slug, program_url = detect_slug(input_value)
     selected_seasons, request_all = build_requested_set(args.season or settings.seasons_arg)
     selected_groups = build_requested_groups(args.group or settings.groups_arg)
@@ -1835,7 +1850,13 @@ def _download_one_program(settings: Settings, args: argparse.Namespace, input_va
         output_template = str(target_dir / episode_template)
     archived_ids: set[str] = set()
     if archive_file.exists():
-        archive_lines = archive_file.read_text(encoding="utf-8").splitlines()
+        try:
+            archive_lines = archive_file.read_text(encoding="utf-8").splitlines()
+        except UnicodeDecodeError as exc:
+            raise CLIError(
+                f"Invalid archive encoding: {archive_file}. "
+                f"Preview recovery with 'repair archives {slug}'."
+            ) from exc
         archived_ids = {
             parts[1]
             for parts in (line.split(maxsplit=2) for line in archive_lines)
@@ -1871,8 +1892,6 @@ def _download_one_program(settings: Settings, args: argparse.Namespace, input_va
         target_dir=target_dir,
         slug=slug,
     )
-    lock_dir = target_dir / ".run-lock"
-    acquire_lock(lock_dir, slug)
     progress = Progress(
         SpinnerColumn(),
         TextColumn("[bold]{task.description}"),
@@ -1997,7 +2016,6 @@ def _download_one_program(settings: Settings, args: argparse.Namespace, input_va
     finally:
         signal.signal(signal.SIGINT, previous_sigint)
         signal.signal(signal.SIGTERM, previous_sigterm)
-        release_lock(lock_dir)
         shutil.rmtree(work_root, ignore_errors=True)
     if settings.rss_feed:
         generate_rss_feed(
@@ -2171,6 +2189,17 @@ def _repair_one_program(settings: Settings, args: argparse.Namespace, input_valu
     slug, program_url = detect_slug(input_value)
     target_dir = settings.target_base / slug
     metadata_cache_file = target_dir / ".metadata-cache.tsv"
+    if args.target == "archives":
+        from .archive_repair import repair_archive
+
+        if not target_dir.is_dir():
+            raise CLIError(f"local program folder not found: {target_dir}")
+        try:
+            result = repair_archive(target_dir / ".download-archive.txt", apply=args.apply)
+        except (OSError, ValueError) as exc:
+            raise CLIError(str(exc)) from exc
+        console.print(result)
+        return 0
     if not target_dir.exists():
         raise CLIError(f"local program folder not found: {target_dir}")
     if not metadata_cache_file.exists():
@@ -2267,7 +2296,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "repair":
             args = build_repair_parser().parse_args(rest)
             if not args.favourites and not (args.input or settings.input_value):
-                raise CLIError("repair filenames requires <program_slug|program_url>.")
+                raise CLIError(f"repair {args.target} requires <program_slug|program_url>.")
             settings = apply_repair_overrides(settings, args)
             return repair_command(settings, args)
         if command == "outputs":
