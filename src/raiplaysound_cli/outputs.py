@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import calendar
 import email.utils
+import hashlib
 import html
 import json
 import re
 import time
 import urllib.parse
+import xml.etree.ElementTree as ET
 from importlib import resources
 from pathlib import Path
 
+from .archive_repair import replace_bytes
 from .catalog import fetch_program_details, fetch_program_metadata
 from .episodes import load_metadata_cache
 from .models import ProgramDetails
@@ -81,7 +84,7 @@ def image_suffix_for_type(url: str, content_type: str) -> str:
 def load_program_details(path: Path) -> ProgramDetails | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -214,6 +217,11 @@ def _local_audio_entries(target_dir: Path) -> list[tuple[str, Path]] | None:
         match = DATE_IN_NAME_RE.search(file_path.name)
         if match:
             entries.append((match.group(1), file_path))
+        else:
+            # Legacy files without a date still belong in local outputs.
+            entries.append(
+                (time.strftime("%Y-%m-%d", time.gmtime(file_path.stat().st_mtime)), file_path)
+            )
     return entries
 
 
@@ -287,6 +295,45 @@ def _audio_entry_dates(
     return dates
 
 
+def _existing_feed_items(target_dir: Path) -> dict[str, tuple[str, str, str]]:
+    """Read identities by enclosure filename from an existing usable feed."""
+    try:
+        root = ET.parse(target_dir / "feed.xml").getroot()
+    except (OSError, ET.ParseError, LookupError, ValueError):
+        return {}
+    result: dict[str, tuple[str, str, str]] = {}
+    ambiguous: set[str] = set()
+    for item in root.findall("./channel/item"):
+        enclosure = item.find("enclosure")
+        guid = item.findtext("guid") or ""
+        if enclosure is None or not guid:
+            continue
+        try:
+            name = urllib.parse.unquote(
+                urllib.parse.urlsplit(enclosure.get("url", "")).path.rsplit("/", 1)[-1]
+            )
+        except ValueError:
+            continue
+        if not name or Path(name).name != name or name in {".", ".."}:
+            continue
+        if name in result:
+            ambiguous.add(name)
+        result[name] = (guid, item.findtext("title") or "", item.findtext("pubDate") or "")
+    return {name: value for name, value in result.items() if name not in ambiguous}
+
+
+def _local_program_details(show_dir: Path) -> ProgramDetails:
+    slug = show_dir.name
+    return load_program_details(show_dir / PROGRAM_INFO_FILE) or ProgramDetails(
+        slug=slug,
+        title=slug,
+        author="RAI Play Sound",
+        description="",
+        page_url=f"https://www.raiplaysound.it/programmi/{slug}",
+        image_url="",
+    )
+
+
 def generate_rss_feed(
     target_dir: Path,
     slug: str,
@@ -295,7 +342,7 @@ def generate_rss_feed(
     base_url: str,
     details: ProgramDetails | None = None,
 ) -> Path:
-    cache_by_date, cache_by_title = _metadata_cache_indexes(metadata_cache_file)
+    _cache_by_date, cache_by_title = _metadata_cache_indexes(metadata_cache_file)
     details = details or load_program_details(target_dir / PROGRAM_INFO_FILE)
     if details is None:
         details = fetch_program_details(slug) or fallback_program_details(slug, program_url)
@@ -306,31 +353,51 @@ def generate_rss_feed(
         if artwork_path is not None and artwork_path.exists()
         else ""
     )
+    existing_items = _existing_feed_items(target_dir)
+    # Reserve existing identities before assigning IDs to newly discovered files.
+    reserved: dict[str, str] = {}
+    for name, (guid, _title, _date) in sorted(existing_items.items()):
+        if (target_dir / name).is_file():
+            reserved.setdefault(guid, name)
+    metadata = load_metadata_cache(metadata_cache_file)
     items_by_guid: dict[str, tuple[int, str, str, str, str, str, str, int]] = {}
-    audio_entries = _local_audio_entries(target_dir) or []
-    audio_count_by_date: dict[str, int] = {}
+    audio_entries = _local_audio_entries(target_dir)
+    if audio_entries is None:
+        raise OSError(f"Cannot read local audio directory: {target_dir}")
     audio_count_by_title: dict[str, int] = {}
-    for file_date, _file_path in audio_entries:
-        audio_count_by_date[file_date] = audio_count_by_date.get(file_date, 0) + 1
     for _file_date, file_path in audio_entries:
         title_key = _title_key(_filename_title(file_path))
         audio_count_by_title[title_key] = audio_count_by_title.get(title_key, 0) + 1
     for file_date, file_path in sorted(audio_entries, reverse=True):
-        dated_entries = cache_by_date.get(file_date, [])
         filename_title = _filename_title(file_path)
         filename_title_key = _title_key(filename_title)
         title_entry = cache_by_title.get(filename_title_key)
         if title_entry is not None and audio_count_by_title.get(filename_title_key) == 1:
             title, guid, metadata_date = title_entry
             publish_date = metadata_date
-        elif len(dated_entries) == 1 and audio_count_by_date.get(file_date, 0) == 1:
-            title, guid, publish_date = dated_entries[0]
         else:
             title = filename_title
             guid = file_path.stem
             publish_date = file_date
+        old = existing_items.get(file_path.name)
+        if old is not None:
+            old_guid, old_title, _old_pub_date = old
+            if old_guid in metadata:
+                guid = old_guid
+                title = metadata[old_guid].title
+                publish_date = _metadata_date(metadata[old_guid].upload_date) or publish_date
+            else:
+                guid, title = old_guid, old_title or filename_title
+                try:
+                    old_date = email.utils.parsedate_to_datetime(_old_pub_date)
+                    publish_date = old_date.strftime("%Y-%m-%d")
+                except (TypeError, ValueError, OverflowError):
+                    pass
         enclosure = _url_for_artifact(file_path, slug, base_url)
-        published_at = calendar.timegm(time.strptime(publish_date, "%Y-%m-%d"))
+        try:
+            published_at = calendar.timegm(time.strptime(publish_date, "%Y-%m-%d"))
+        except ValueError:
+            published_at = int(file_path.stat().st_mtime)
         item = (
             file_path.stat().st_mtime_ns,
             title,
@@ -344,9 +411,14 @@ def generate_rss_feed(
             media_type_for_suffix(file_path),
             published_at,
         )
-        existing = items_by_guid.get(guid)
-        if existing is None or item[0] >= existing[0]:
-            items_by_guid[guid] = item
+        if guid in items_by_guid or reserved.get(guid, file_path.name) != file_path.name:
+            # A cache match can identify multiple distinct local files. Keep
+            # every enclosure and give the later file a stable local identity.
+            guid = "local:" + hashlib.sha256(file_path.name.encode("utf-8")).hexdigest()
+            while guid in items_by_guid or guid in reserved:
+                guid = "local:" + hashlib.sha256(guid.encode("utf-8")).hexdigest()
+            item = (item[0], item[1], guid, *item[3:])
+        items_by_guid[guid] = item
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">',
@@ -394,7 +466,7 @@ def generate_rss_feed(
         )
     lines.extend(["  </channel>", "</rss>"])
     feed_path = target_dir / "feed.xml"
-    feed_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    replace_bytes(feed_path, ("\n".join(lines) + "\n").encode("utf-8"))
     return feed_path
 
 
@@ -412,7 +484,10 @@ def generate_playlist(target_dir: Path, metadata_cache_file: Path) -> Path:
         else:
             cache_by_title[key] = metadata.title
     entries: list[tuple[str, Path]] = []
-    entries.extend(_local_audio_entries(target_dir) or [])
+    audio_entries = _local_audio_entries(target_dir)
+    if audio_entries is None:
+        raise OSError(f"Cannot read local audio directory: {target_dir}")
+    entries.extend(audio_entries)
     entries.sort(key=lambda item: item[0])
     lines = ["#EXTM3U"]
     for file_date, file_path in entries:
@@ -428,17 +503,23 @@ def generate_playlist(target_dir: Path, metadata_cache_file: Path) -> Path:
         lines.append(f"#EXTINF:-1,{title}")
         lines.append(file_path.name)
     playlist_path = target_dir / "playlist.m3u"
-    playlist_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    replace_bytes(playlist_path, ("\n".join(lines) + "\n").encode("utf-8"))
     return playlist_path
 
 
-def _program_index_item(show_dir: Path, base_url: str) -> dict[str, str | int] | None:
+def _program_index_item(
+    show_dir: Path, base_url: str, *, local_only: bool = False
+) -> dict[str, str | int] | None:
     slug = show_dir.name
     audio_entries = _local_audio_entries(show_dir)
     if audio_entries is None or not audio_entries:
         return None
     try:
-        details = ensure_program_assets(show_dir, slug)
+        details = (
+            _local_program_details(show_dir)
+            if local_only
+            else ensure_program_assets(show_dir, slug)
+        )
     except OSError:
         return None
     latest_date = max(
@@ -502,15 +583,23 @@ def _apple_podcasts_href(feed_href: str) -> str:
 
 
 def generate_program_index(
-    target_base: Path, base_url: str = "", *, apple_podcasts: bool = True
+    target_base: Path,
+    base_url: str = "",
+    *,
+    apple_podcasts: bool = True,
+    local_only: bool = False,
 ) -> Path:
     target_base.mkdir(parents=True, exist_ok=True)
-    icon_path = download_index_icon(target_base)
+    icon_path = (
+        target_base / INDEX_ICON_FILE
+        if local_only and (target_base / INDEX_ICON_FILE).exists()
+        else None if local_only else download_index_icon(target_base)
+    )
     icon_href = urllib.parse.quote(icon_path.name) if icon_path is not None else ""
     items = [
         item
         for show_dir in _iter_program_dirs(target_base)
-        for item in [_program_index_item(show_dir, base_url)]
+        for item in [_program_index_item(show_dir, base_url, local_only=local_only)]
         if item is not None
     ]
     rows = []
@@ -773,7 +862,7 @@ def generate_program_index(
 </html>
 """
     index_path = target_base / "index.html"
-    index_path.write_text(content, encoding="utf-8")
+    replace_bytes(index_path, content.encode("utf-8"))
     return index_path
 
 
@@ -797,7 +886,7 @@ def generate_local_outputs(
         slug = show_dir.name
         metadata_cache_file = show_dir / ".metadata-cache.tsv"
         if rss:
-            details = ensure_program_assets(show_dir, slug)
+            details = _local_program_details(show_dir)
             program_url = details.page_url or f"https://www.raiplaysound.it/programmi/{slug}"
             generate_rss_feed(
                 show_dir,
@@ -816,5 +905,6 @@ def generate_local_outputs(
             target_base,
             base_url,
             apple_podcasts=apple_podcasts,
+            local_only=True,
         )
     return {"rss": rss_count, "playlist": playlist_count, "index": index_path}

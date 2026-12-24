@@ -391,6 +391,7 @@ raiplaysound-cli list episodes america7
 raiplaysound-cli download america7
 raiplaysound-cli download --favourites
 raiplaysound-cli repair filenames musicalbox
+raiplaysound-cli repair archives musicalbox
 raiplaysound-cli outputs --index
 ```
 
@@ -688,6 +689,25 @@ raiplaysound-cli download --episode-ids <id1,id2> america7
 raiplaysound-cli download --episode-url <episode-url> america7
 ```
 
+### Repairing a download archive
+
+Stop downloads before repairing a show. Preview the changes first.
+
+```bash
+raiplaysound-cli repair archives musicalbox
+raiplaysound-cli repair archives musicalbox --apply
+raiplaysound-cli outputs --all
+```
+
+The repair retains complete valid archive records and adds IDs from unique
+local title matches or historical feeds with recognizable Rai IDs. It saves a
+verified copy of the original archive beside the file before replacement.
+Ambiguous or unidentified audio remains untouched. Keep the backup until you
+have checked the repaired archive. The command never downloads or changes audio.
+
+Local output regeneration uses cached program details and existing files.
+It preserves feed identities when available and includes legacy audio filenames.
+
 ### Generate RSS and playlists
 
 ```bash
@@ -715,9 +735,8 @@ shown only for program folders that currently contain `feed.xml`; when
 `<RSS_BASE_URL>/<program_slug>/feed.xml`. The index generator also stores
 `apple-touch-icon.png` beside `index.html`, displays it in the page heading,
 and references it with Apple touch icon metadata, so iPhone Home Screen
-bookmarks can use the bundled RaiPlayPodcast-style icon. When the target root
-already contains older program folders without program metadata or cover art,
-index generation refreshes those missing assets for each folder.
+bookmarks can use the bundled RaiPlayPodcast-style icon. Download runs can refresh missing program assets. Local output regeneration
+uses the existing assets without making network requests.
 
 Regenerate local output files from the files already present on disk, without
 downloading episodes again. Use `--target-base`, `--rss-base-url`, and

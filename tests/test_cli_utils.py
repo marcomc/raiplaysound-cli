@@ -304,3 +304,19 @@ def test_acquire_lock_recovers_stale_lock(tmp_path: Path) -> None:
         assert (lock_dir / "pid").read_text(encoding="utf-8").strip().isdigit()
     finally:
         release_lock(lock_dir)
+
+
+def test_run_lock_contention_and_reacquisition(tmp_path: Path) -> None:
+    import pytest
+
+    from raiplaysound_cli.errors import CLIError
+
+    lock_dir = tmp_path / ".run-lock"
+    acquire_lock(lock_dir, "show")
+    try:
+        with pytest.raises(CLIError, match="already running"):
+            acquire_lock(lock_dir, "show")
+    finally:
+        release_lock(lock_dir)
+    acquire_lock(lock_dir, "show")
+    release_lock(lock_dir)

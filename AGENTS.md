@@ -49,6 +49,10 @@ or URL into `~/Music/RaiPlaySound/<slug>/`, with idempotent repeat runs using
 
 - All documentation files must pass Markdown linting.
 - The line-length rule may be ignored.
+- For mobile email reports, use vertically stacked HTML content with a readable
+  plain-text alternative. Render the generated MIME at narrow viewports using
+  realistic long, unbroken metadata in every heading and row; CSS assertions
+  alone do not prove that the layout does not overflow.
 - Use reserved documentation hosts or clearly synthetic placeholders in public
   RSS/base URL examples; do not commit real LAN IPs, hostnames, or private
   service URLs.

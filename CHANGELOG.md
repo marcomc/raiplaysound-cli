@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## [2.7.0] - 2026-12-24 - historical archive and feed recovery
+
+### Added
+
+- Add `repair archives` with a preview and an apply mode that backs up the
+  original archive and recovers identifiable IDs from local metadata and feeds.
+
+### Fixed
+
+- Preserve every local audio file in RSS with stable, unique GUIDs, including
+  historical files and legacy names.
+- Serialize archive updates and download runs, and replace generated files
+  atomically.
+- Regenerate local feeds, playlists and indexes without fetching program assets.
+- Handle corrupt feeds and program metadata during local regeneration.
+
 ## [2.6.0] - 2026-10-24 - compact configurable email reports
 
 ### Changed

@@ -190,7 +190,7 @@ lint: test lint-docs
 	@"$(VENV_PYTHON)" -m py_compile src/raiplaysound_cli/*.py launcher/*.py launcher/raiplaysound-cli launcher/raiplaysound-cli-daily-sync
 
 lint-docs:
-	@$(MARKDOWNLINT) $(DOCS) --config /Users/mmassari/.markdownlint.json
+	@$(MARKDOWNLINT) $(DOCS) --config "$(HOME)/.markdownlint.json"
 
 format: dev-deps
 	@"$(VENV)/bin/black" src tests

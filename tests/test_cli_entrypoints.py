@@ -25,7 +25,7 @@ def test_main_version_prints_cli_version() -> None:
         cwd=Path(__file__).resolve().parents[1],
     )
     assert result.returncode == 0
-    assert "raiplaysound-cli 2.6.0" in result.stdout
+    assert "raiplaysound-cli 2.7.0" in result.stdout
 
 
 def test_main_version_prints_when_present_anywhere(capsys) -> None:
@@ -33,7 +33,7 @@ def test_main_version_prints_when_present_anywhere(capsys) -> None:
     captured = capsys.readouterr()
 
     assert result == 0
-    assert "raiplaysound-cli 2.6.0" in captured.out
+    assert "raiplaysound-cli 2.7.0" in captured.out
 
 
 def test_main_uses_custom_config_file(monkeypatch, tmp_path: Path, capsys) -> None:
@@ -2386,3 +2386,32 @@ def test_download_skips_missing_scan_when_missing_not_enabled(
 
     assert result == 0
     assert "Completed: done=0, skipped=1, errors=0" in captured.out
+
+
+def test_download_lock_precedes_preparation_and_releases_on_error(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import argparse
+
+    import pytest
+
+    settings = Settings()
+    settings.target_base = tmp_path
+    lock_dir = tmp_path / "show" / ".run-lock"
+    lock_dir.parent.mkdir()
+    cli.acquire_lock(lock_dir, "show")
+
+    def fail_preparation(*_args, **_kwargs):
+        raise AssertionError("Preparation ran without acquiring the lock")
+
+    monkeypatch.setattr(cli, "_download_one_program_locked", fail_preparation)
+    try:
+        with pytest.raises(cli.CLIError, match="already running"):
+            cli._download_one_program(settings, argparse.Namespace(), "show")
+    finally:
+        cli.release_lock(lock_dir)
+
+    with pytest.raises(AssertionError, match="Preparation ran"):
+        cli._download_one_program(settings, argparse.Namespace(), "show")
+    cli.acquire_lock(lock_dir, "show")
+    cli.release_lock(lock_dir)
